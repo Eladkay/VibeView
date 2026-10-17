@@ -22,10 +22,23 @@ import java.net.InetSocketAddress
  *  - bytes 0..3   payload size
  *  - bytes 4..5   payload type (masked with 0xFF: 0 = encrypted H.264, 1 = avcC codec data, 2 = heartbeat)
  *  - bytes 6..7   payload option
+ *  - bytes 8..15  presentation timestamp, NTP 32.32 fixed point on the sender's clock
  *  - type 1 only: floats at 40/44 = source width/height, 56/60 = display width/height
  */
 internal class MirrorPacket(val header: ByteArray, val payload: ByteArray) {
     val payloadType: Int get() = (header[4].toInt() and 0xFF)
+
+    /** When the sender means this frame to be shown, in microseconds of its own clock; 0 if unset. */
+    val timestampMicros: Long
+        get() {
+            var raw = 0L
+            for (i in 7 downTo 0) {
+                raw = (raw shl 8) or (header[8 + i].toLong() and 0xFF)
+            }
+            val seconds = raw ushr 32
+            val fraction = raw and 0xFFFFFFFFL
+            return seconds * 1_000_000 + ((fraction * 1_000_000) ushr 32)
+        }
 
     private fun floatAt(offset: Int): Float {
         var bits = 0
@@ -78,6 +91,7 @@ internal class MirrorPacketHandler(
     private val listener: AirPlayListener,
 ) : SimpleChannelInboundHandler<MirrorPacket>() {
 
+    private val clock = SenderClock()
     private var packetsSeen = 0L
     private var videoFramesForwarded = 0L
     private var reportedVideo = false
@@ -97,8 +111,11 @@ internal class MirrorPacketHandler(
 
     override fun channelRead0(ctx: ChannelHandlerContext, packet: MirrorPacket) {
         packetsSeen++
+        // Taken before decrypting, so transit reflects the network rather than this handler.
+        val arrivalNanos = System.nanoTime()
         when (packet.payloadType) {
             MirrorPacket.TYPE_VIDEO -> {
+                val presentationTimeNanos = clock.localTime(packet.timestampMicros, arrivalNanos)
                 try {
                     session.airPlay.decryptVideo(packet.payload)
                 } catch (e: Exception) {
@@ -117,7 +134,7 @@ internal class MirrorPacketHandler(
                     } else if (videoFramesForwarded % FRAME_REPORT_INTERVAL == 0L) {
                         listener.onProtocolEvent("   $videoFramesForwarded video frames forwarded to decoder")
                     }
-                    listener.onVideoData(packet.payload)
+                    listener.onVideoData(packet.payload, presentationTimeNanos)
                 } else {
                     log.warn("Dropping malformed video payload ({} bytes)", packet.payload.size)
                     if (!reportedDecryptFailure) {
@@ -127,6 +144,7 @@ internal class MirrorPacketHandler(
                 }
             }
             MirrorPacket.TYPE_CODEC_DATA -> {
+                val presentationTimeNanos = clock.localTime(packet.timestampMicros, arrivalNanos)
                 listener.onVideoFormat(packet.widthSource, packet.heightSource, packet.width, packet.height)
                 val parameterSets = VideoPackaging.avccConfigToAnnexB(packet.payload)
                 if (parameterSets != null) {
@@ -136,7 +154,7 @@ internal class MirrorPacketHandler(
                             "   codec data OK (SPS/PPS ${parameterSets.size}B, ${packet.widthSource}x${packet.heightSource})"
                         )
                     }
-                    listener.onVideoData(parameterSets)
+                    listener.onVideoData(parameterSets, presentationTimeNanos)
                 } else {
                     log.warn("Malformed avcC codec data ({} bytes)", packet.payload.size)
                     listener.onProtocolEvent("  !! malformed codec data (${packet.payload.size}B)")

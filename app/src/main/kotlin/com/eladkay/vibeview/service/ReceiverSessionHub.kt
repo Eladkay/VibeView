@@ -163,8 +163,8 @@ object ReceiverSessionHub : AirPlayListener, DlnaRendererListener {
         appContext?.let { SessionLauncher.bringToForeground(it) }
     }
 
-    override fun onVideoData(data: ByteArray) {
-        videoDecoder?.enqueue(data)
+    override fun onVideoData(data: ByteArray, presentationTimeNanos: Long) {
+        videoDecoder?.enqueue(data, presentationTimeNanos)
     }
 
     override fun onVideoFormat(widthSource: Int, heightSource: Int, width: Int, height: Int) {

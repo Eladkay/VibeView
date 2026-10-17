@@ -13,11 +13,17 @@ import java.nio.ByteOrder
 
 class MirrorStreamDecoderTest {
 
-    private fun frame(payloadType: Int, payload: ByteArray, dims: FloatArray? = null): ByteArray {
+    private fun frame(
+        payloadType: Int,
+        payload: ByteArray,
+        dims: FloatArray? = null,
+        ntpTimestamp: Long = 0,
+    ): ByteArray {
         val buf = ByteBuffer.allocate(MirrorPacket.HEADER_SIZE + payload.size).order(ByteOrder.LITTLE_ENDIAN)
         buf.putInt(payload.size)
         buf.putShort(payloadType.toShort())
         buf.putShort(0)
+        buf.putLong(ntpTimestamp)
         if (dims != null) {
             buf.position(40)
             buf.putFloat(dims[0])
@@ -73,5 +79,22 @@ class MirrorStreamDecoderTest {
         assertEquals(1080, second.heightSource)
         assertEquals(1280, second.width)
         assertEquals(720, second.height)
+    }
+
+    @Test
+    fun `reads the sender timestamp as NTP fixed point`() {
+        val channel = EmbeddedChannel(MirrorStreamDecoder())
+        // 3,900,000,123.25 s: whole seconds in the high word, a quarter in the fraction.
+        val ntp = (3_900_000_123L shl 32) or 0x40000000L
+        channel.writeInbound(Unpooled.wrappedBuffer(frame(0, byteArrayOf(1), ntpTimestamp = ntp)))
+        val packet = channel.readInbound<MirrorPacket>()
+        assertEquals(3_900_000_123_250_000L, packet.timestampMicros)
+    }
+
+    @Test
+    fun `untimed packet reads as zero`() {
+        val channel = EmbeddedChannel(MirrorStreamDecoder())
+        channel.writeInbound(Unpooled.wrappedBuffer(frame(2, ByteArray(0))))
+        assertEquals(0L, channel.readInbound<MirrorPacket>().timestampMicros)
     }
 }

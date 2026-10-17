@@ -15,11 +15,14 @@ phones and other devices can cast media to it too.
 - **Mirroring audio** — the audio accompanying mirroring is decoded and played
   in sync. AAC-ELD (mirroring's usual codec), AAC-LC, ALAC, and raw PCM are all
   handled; ALAC and Opus use the device's platform decoders where present.
-- **Low latency** — the video decoder runs in MediaCodec low-latency mode, and
-  both pipelines keep only a few hundred milliseconds of buffering so latency
-  cannot quietly accumulate. When the receiver does fall behind, it catches up by
-  decoding frames without presenting them rather than by discarding them, so the
-  picture stays clean while the stream returns to live.
+- **Smooth, low-latency video** — frames are shown on the sender's own schedule
+  (the timestamp on each frame, mapped onto the TV's clock) a fixed 60 ms after
+  it, so the clumps Wi-Fi delivers frames in come out evenly spaced instead of as
+  judder. The decoder runs in MediaCodec low-latency mode, and both pipelines keep
+  only a few hundred milliseconds of buffering so latency cannot quietly
+  accumulate. When the receiver does fall behind, it catches up by decoding frames
+  without presenting them rather than by discarding them, so the picture stays
+  clean while the stream returns to live.
 - **Video casting** — a sender that pushes a plain video URL (HLS or
   progressive) plays natively through ExoPlayer with play/pause/seek honored.
   This works over DLNA today; **AirPlay video casting from iOS does not yet
@@ -37,8 +40,8 @@ phones and other devices can cast media to it too.
   screen with artwork, title/artist/album, and progress, parsed from the
   metadata iOS sends alongside the stream.
 - **Diagnostics overlay** — an optional HUD (Advanced → Show diagnostics) with
-  frame rates, bitrate, decoder latency, queue depth, and codec, for checking
-  how a real session is behaving.
+  frame rates, bitrate, decoder latency, queue depth, schedule slack, and codec,
+  for checking how a real session is behaving.
 - **Optional passcode** — require a code, shown on the TV, before an Apple device
   can connect. Enforced with AirPlay's SRP-6a PIN pairing, so the code proves
   itself over the wire without ever being transmitted.

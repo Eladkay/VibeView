@@ -20,8 +20,15 @@ interface AirPlayListener {
     /**
      * Decrypted H.264 video in Annex-B format (start-code delimited NAL units).
      * SPS/PPS arrive through this callback too, ahead of the frames that need them.
+     *
+     * [presentationTimeNanos] is when the sender means the frame to be shown, on the
+     * [System.nanoTime] clock. It is anchored to the fastest delivery seen recently, so it
+     * is never later than the frame's arrival: showing each frame a fixed delay after it
+     * restores the spacing the frames were captured with, where showing them on arrival
+     * reproduces every bit of network jitter. A frame without a timestamp gets its
+     * arrival time.
      */
-    fun onVideoData(data: ByteArray)
+    fun onVideoData(data: ByteArray, presentationTimeNanos: Long)
 
     /** Source/display dimensions announced in the mirror stream's codec-data packet. */
     fun onVideoFormat(widthSource: Int, heightSource: Int, width: Int, height: Int) {}

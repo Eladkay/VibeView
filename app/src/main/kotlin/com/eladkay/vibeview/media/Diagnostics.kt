@@ -24,6 +24,7 @@ object Diagnostics {
     private val queueDepth = AtomicInteger()
 
     @Volatile private var decoderLatencyMs = 0.0
+    @Volatile private var slackMs = Double.NaN
     @Volatile var videoCodec: String = "—"
     @Volatile var videoWidth: Int = 0
     @Volatile var videoHeight: Int = 0
@@ -77,6 +78,15 @@ object Diagnostics {
         }
     }
 
+    /**
+     * @param slackMicros how long before its display slot a frame was ready; negative when
+     * it arrived or decoded too late to keep the sender's spacing
+     */
+    fun onVideoFrameSlack(slackMicros: Long) {
+        val ms = slackMicros / 1000.0
+        slackMs = if (slackMs.isNaN()) ms else slackMs * 0.9 + ms * 0.1
+    }
+
     fun onAudioFrameReceived() = audioFramesReceived.incrementAndGet()
 
     fun onAudioFrameDecoded() = audioFramesDecoded.incrementAndGet()
@@ -98,6 +108,7 @@ object Diagnostics {
         audioFramesDropped.set(0)
         queueDepth.set(0)
         decoderLatencyMs = 0.0
+        slackMs = Double.NaN
         videoCodec = "—"
         videoWidth = 0
         videoHeight = 0
@@ -147,7 +158,12 @@ object Diagnostics {
             if (dropRate > 0) append("  dropped %.1f/s".format(dropRate))
             append('\n')
             append("rate   %.0f kbps\n".format(kbps))
-            append("lat    %.1f ms decode   queue %d\n".format(decoderLatencyMs, queueDepth.get()))
+            append("lat    %.1f ms decode   queue %d".format(decoderLatencyMs, queueDepth.get()))
+            // Time to spare before each frame's slot; near or below zero, frames are
+            // arriving too late to keep the sender's spacing and motion will judder.
+            val slack = slackMs
+            if (!slack.isNaN()) append("   slack %.0f ms".format(slack))
+            append('\n')
             append("audio  ").append(audioFormat)
             append("  frames ").append(audioFramesDecoded.get())
             append('/').append(audioFramesReceived.get())
