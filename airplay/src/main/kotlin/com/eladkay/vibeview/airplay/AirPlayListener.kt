@@ -132,6 +132,31 @@ data class CastStatus(
     val readyToPlay: Boolean = false,
 )
 
+/** Playback commands the receiver can send back to the sender; see [AirPlayServer.sendRemoteCommand]. */
+enum class RemoteCommand(val wireName: String) {
+    PLAY_PAUSE("playpause"),
+    PAUSE("pause"),
+    PLAY("play"),
+
+    /** Starts scanning; playback keeps scanning until [SCAN_END]. */
+    SCAN_FORWARD("beginff"),
+    SCAN_BACKWARD("beginrew"),
+    SCAN_END("playresume"),
+}
+
+/**
+ * What the sender reports about the media it is playing; see
+ * [AirPlayServer.queryRemotePlayback]. Times are in seconds, and [durationSeconds] is 0
+ * when the sender doesn't know the length (a live stream, or nothing loaded).
+ */
+data class RemotePlayback(
+    val title: String? = null,
+    val artist: String? = null,
+    val positionSeconds: Double = 0.0,
+    val durationSeconds: Double = 0.0,
+    val playing: Boolean = false,
+)
+
 /** Coarse cast playback states pushed to the client over the reverse event channel. */
 enum class CastState(val wireName: String) {
     LOADING("loading"),

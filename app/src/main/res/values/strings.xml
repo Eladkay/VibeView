@@ -35,4 +35,6 @@
     <string name="settings_passcode">Require passcode</string>
     <string name="settings_passcode_summary">Require the code shown on this screen before a device can connect</string>
     <string name="settings_passcode_value">Passcode</string>
+    <string name="remote_unavailable">The connected device didn\'t accept the play/pause command</string>
+    <string name="progress_unavailable">The connected device isn\'t reporting playback progress</string>
 </resources>

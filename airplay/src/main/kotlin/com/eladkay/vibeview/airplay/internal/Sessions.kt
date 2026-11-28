@@ -74,6 +74,9 @@ internal class SessionManager(private val deviceKeyPair: KeyPair? = null) {
     /** The session currently casting media, if any; target for pushed cast events. */
     @Volatile var activeCast: Session? = null
 
+    /** Where to send remote-control commands: the sender heard from most recently. */
+    @Volatile var remoteTarget: RemoteTarget? = null
+
     fun session(key: String?): Session =
         sessions.computeIfAbsent(key ?: "default") { Session(it, deviceKeyPair) }
 
@@ -81,6 +84,7 @@ internal class SessionManager(private val deviceKeyPair: KeyPair? = null) {
 
     fun clear() {
         activeCast = null
+        remoteTarget = null
         sessions.values.forEach { it.teardown() }
         sessions.clear()
     }

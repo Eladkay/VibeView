@@ -6,7 +6,10 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import javax.jmdns.JmDNS
+import java.util.concurrent.ConcurrentHashMap
+import javax.jmdns.ServiceEvent
 import javax.jmdns.ServiceInfo
+import javax.jmdns.ServiceListener
 
 /**
  * Registers the `_airplay._tcp` and `_raop._tcp` Bonjour services on the active
@@ -35,11 +38,55 @@ internal class AirPlayAdvertiser(
             "_raop._tcp.local.", raopName, config.airtunesPort, 0, 0, raopProps()
         )
         dns.registerService(raopService)
+        dns.addServiceListener(CONTROL_SERVICE_TYPE, controlListener)
 
         log.info(
             "Advertising '{}' on {} (_airplay._tcp:{}, _raop._tcp:{})",
             config.serverName, bindAddress.hostAddress, config.airplayPort, config.airtunesPort
         )
+    }
+
+    /**
+     * Port of a sender's remote-control service, or null if none is advertised. Blocks.
+     *
+     * Matches on the service [name] first and falls back to any control service hosted at
+     * the sender's [address]: the name is derived from a header the sender chooses, the
+     * address is where its stream actually comes from.
+     */
+    fun resolveControlPort(name: String, address: InetAddress, timeoutMs: Long = 3_000): Int? {
+        val dns = jmdns ?: return null
+        fun known(): Int? {
+            val services = controlServices.values
+            val match = services.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                ?: services.firstOrNull { address in it.inetAddresses }
+            return match?.port?.takeIf { it > 0 }
+        }
+        known()?.let { return it }
+        runCatching { dns.getServiceInfo(CONTROL_SERVICE_TYPE, name, timeoutMs) }.getOrNull()
+            ?.takeIf { it.port > 0 }?.let { return it.port }
+        runCatching { dns.list(CONTROL_SERVICE_TYPE, timeoutMs) }.getOrNull()
+            ?.forEach { controlServices[it.name] = it }
+        return known()
+    }
+
+    /** Names of the control services seen on the network, for diagnosing a failed lookup. */
+    fun controlServiceNames(): List<String> = controlServices.keys.sorted()
+
+    /**
+     * Keeps senders' control services resolved in the background, so a remote key press
+     * doesn't have to wait on a Bonjour query.
+     */
+    private val controlServices = ConcurrentHashMap<String, ServiceInfo>()
+    private val controlListener = object : ServiceListener {
+        override fun serviceAdded(event: ServiceEvent) {
+            event.dns.requestServiceInfo(event.type, event.name)
+        }
+        override fun serviceRemoved(event: ServiceEvent) {
+            controlServices.remove(event.name)
+        }
+        override fun serviceResolved(event: ServiceEvent) {
+            event.info?.let { controlServices[event.name] = it }
+        }
     }
 
     fun stop() {
@@ -50,6 +97,7 @@ internal class AirPlayAdvertiser(
             }
         }
         jmdns = null
+        controlServices.clear()
     }
 
     private fun pickAddress(): InetAddress? =
@@ -98,6 +146,7 @@ internal class AirPlayAdvertiser(
     )
 
     companion object {
+        private const val CONTROL_SERVICE_TYPE = "_dacp._tcp.local."
         private val log = LoggerFactory.getLogger(AirPlayAdvertiser::class.java)
     }
 }

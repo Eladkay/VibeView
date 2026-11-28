@@ -59,11 +59,26 @@ internal class ControlHandler(
     /** Sample rate of the negotiated audio stream; progress timestamps are in these units. */
     private var currentAudioSampleRate = 44100
 
+    /**
+     * Senders that can be remote-controlled name their DACP service and the token that
+     * authorizes commands to it on their RTSP requests.
+     */
+    private fun rememberRemoteTarget(ctx: ChannelHandlerContext, request: FullHttpRequest) {
+        val dacpId = request.headers().get(HEADER_DACP_ID) ?: return
+        val activeRemote = request.headers().get(HEADER_ACTIVE_REMOTE) ?: return
+        val address = (ctx.channel().remoteAddress() as? InetSocketAddress)?.address ?: return
+        val known = sessions.remoteTarget
+        if (known == null || known.dacpId != dacpId || known.activeRemote != activeRemote || known.address != address) {
+            sessions.remoteTarget = RemoteTarget(address, dacpId, activeRemote)
+        }
+    }
+
     override fun channelRead0(ctx: ChannelHandlerContext, request: FullHttpRequest) {
         val sessionKey = request.headers().get(HEADER_ACTIVE_REMOTE)
             ?: (ctx.channel().remoteAddress() as? InetSocketAddress)?.address?.hostAddress
         val session = sessions.session(sessionKey)
         currentSession = session
+        rememberRemoteTarget(ctx, request)
 
         val response = createResponse(request)
         val uri = request.uri().substringBefore('?')
@@ -405,6 +420,7 @@ internal class ControlHandler(
         private val log = LoggerFactory.getLogger(ControlHandler::class.java)
         private const val HEADER_CSEQ = "CSeq"
         private const val HEADER_ACTIVE_REMOTE = "Active-Remote"
+        private const val HEADER_DACP_ID = "DACP-ID"
         private const val TIMING_PORT = 7011
         const val SERVER_VERSION = "AirTunes/220.68"
         const val CONTENT_TYPE_BINARY_PLIST = "application/x-apple-binary-plist"

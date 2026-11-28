@@ -24,12 +24,15 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.ui.PlayerView
 import com.eladkay.vibeview.Prefs
 import com.eladkay.vibeview.R
+import com.eladkay.vibeview.airplay.RemoteCommand
 import com.eladkay.vibeview.media.Diagnostics
 import com.eladkay.vibeview.service.AirPlayService
 import com.eladkay.vibeview.service.NowPlaying
+import com.eladkay.vibeview.service.PlaybackProgress
 import com.eladkay.vibeview.service.ReceiverSessionHub
 import com.eladkay.vibeview.service.ReceiverState
 import com.eladkay.vibeview.service.SessionLauncher
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -52,7 +55,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nowPlayingProgress: ProgressBar
     private lateinit var nowPlayingTime: TextView
 
+    private lateinit var progressOverlay: View
+    private lateinit var progressTitle: TextView
+    private lateinit var progressBar: ProgressBar
+    private lateinit var progressTime: TextView
+
     private var surfaceReady = false
+    private var progressJob: Job? = null
+
+    /** The remote key currently held down to scan, so only its release ends the scan. */
+    private var scanningKey = 0
 
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
@@ -95,6 +107,10 @@ class MainActivity : AppCompatActivity() {
         nowPlayingAlbum = findViewById(R.id.now_playing_album)
         nowPlayingProgress = findViewById(R.id.now_playing_progress)
         nowPlayingTime = findViewById(R.id.now_playing_time)
+        progressOverlay = findViewById(R.id.progress_overlay)
+        progressTitle = findViewById(R.id.progress_title)
+        progressBar = findViewById(R.id.progress_bar)
+        progressTime = findViewById(R.id.progress_time)
 
         // A session can arrive while the TV is asleep or showing another app, so the
         // receiver screen must be able to wake the display and come forward itself.
@@ -273,14 +289,83 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Shows where playback is within the current media for a few seconds, refreshing
+     * while visible. The position has to be fetched, so the overlay appears once the
+     * first answer is in.
+     */
+    private fun showProgress() {
+        progressJob?.cancel()
+        progressJob = lifecycleScope.launch {
+            try {
+                repeat(PROGRESS_REFRESHES) {
+                    ReceiverSessionHub.queryProgress { progress ->
+                        if (progressJob?.isActive == true) renderProgress(progress)
+                    }
+                    delay(PROGRESS_REFRESH_MS)
+                }
+            } finally {
+                progressOverlay.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun renderProgress(progress: PlaybackProgress?) {
+        progressOverlay.visibility = View.VISIBLE
+        progressTitle.text = progress?.title
+        progressTitle.visibility = if (progress?.title.isNullOrBlank()) View.GONE else View.VISIBLE
+        progressBar.visibility = if (progress != null) View.VISIBLE else View.GONE
+        if (progress == null) {
+            progressTime.setText(R.string.progress_unavailable)
+            return
+        }
+        val fraction = (progress.positionSeconds / progress.durationSeconds).coerceIn(0.0, 1.0)
+        progressBar.progress = (fraction * progressBar.max).toInt()
+        progressTime.text = getString(
+            R.string.now_playing_time,
+            formatClock(progress.positionSeconds),
+            formatClock(progress.durationSeconds),
+        )
+    }
+
+    /** Holding left/right (or rewind/fast-forward) scans through the sender's media. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val command = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> RemoteCommand.SCAN_FORWARD
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> RemoteCommand.SCAN_BACKWARD
+            else -> null
+        }
+        val state = ReceiverSessionHub.state.value
+        if (command != null && (state is ReceiverState.Mirroring || state is ReceiverState.AudioOnly)) {
+            if (scanningKey == 0) {
+                scanningKey = keyCode
+                ReceiverSessionHub.sendToSender(command)
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == scanningKey) {
+            scanningKey = 0
+            ReceiverSessionHub.sendToSender(RemoteCommand.SCAN_END)
+            return true
+        }
         val state = ReceiverSessionHub.state.value
         when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (state !is ReceiverState.Idle && state !is ReceiverState.Photo) {
+                    showProgress()
+                    return true
+                }
+            }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU -> {
                 if (state is ReceiverState.Idle) {
                     startActivity(Intent(this, SettingsActivity::class.java))
                     return true
                 }
+                if (keyCode != KeyEvent.KEYCODE_MENU && togglePlayback(state)) return true
             }
             KeyEvent.KEYCODE_BACK -> {
                 if (state is ReceiverState.Casting || state is ReceiverState.Photo) {
@@ -289,12 +374,30 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                if (state is ReceiverState.Casting) {
-                    ReceiverSessionHub.castPlayer?.let { it.playWhenReady = !it.playWhenReady }
-                    return true
-                }
+                if (togglePlayback(state)) return true
             }
         }
         return super.onKeyUp(keyCode, event)
+    }
+
+    /**
+     * Cast video plays in our own player; mirrored or streamed content plays on the
+     * sender, so there the command has to be sent back to it.
+     */
+    private fun togglePlayback(state: ReceiverState): Boolean = when (state) {
+        is ReceiverState.Casting -> {
+            ReceiverSessionHub.castPlayer?.let { it.playWhenReady = !it.playWhenReady }
+            true
+        }
+        ReceiverState.Mirroring, ReceiverState.AudioOnly -> {
+            ReceiverSessionHub.toggleSenderPlayback()
+            true
+        }
+        else -> false
+    }
+
+    private companion object {
+        const val PROGRESS_REFRESHES = 5
+        const val PROGRESS_REFRESH_MS = 1_000L
     }
 }

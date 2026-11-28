@@ -4,12 +4,15 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.widget.Toast
+import com.eladkay.vibeview.R
 import com.eladkay.vibeview.airplay.AirPlayAudioFormat
 import com.eladkay.vibeview.airplay.AirPlayListener
 import com.eladkay.vibeview.airplay.AirPlayServer
 import com.eladkay.vibeview.airplay.CastState
 import com.eladkay.vibeview.airplay.CastStatus
 import com.eladkay.vibeview.airplay.NowPlayingMetadata
+import com.eladkay.vibeview.airplay.RemoteCommand
 import com.eladkay.vibeview.dlna.DidlLite
 import com.eladkay.vibeview.dlna.DlnaRenderer
 import com.eladkay.vibeview.dlna.DlnaRendererListener
@@ -34,6 +37,13 @@ sealed interface ReceiverState {
         override fun hashCode() = jpeg.contentHashCode()
     }
 }
+
+/** Position within the current media, for the on-demand progress overlay. Times in seconds. */
+data class PlaybackProgress(
+    val title: String?,
+    val positionSeconds: Double,
+    val durationSeconds: Double,
+)
 
 /** Track information for the audio-only now-playing screen. */
 data class NowPlaying(
@@ -110,6 +120,62 @@ object ReceiverSessionHub : AirPlayListener, DlnaRendererListener {
     fun attach(context: Context, server: AirPlayServer) {
         this.appContext = context.applicationContext
         this.server = server
+    }
+
+    /**
+     * Toggles play/pause on the device that is mirroring or streaming audio to us, the
+     * way a remote's play/pause button would.
+     */
+    fun toggleSenderPlayback() {
+        val server = server ?: return
+        server.sendRemoteCommand(RemoteCommand.PLAY_PAUSE) { accepted ->
+            if (accepted) return@sendRemoteCommand
+            mainHandler.post {
+                appContext?.let { Toast.makeText(it, R.string.remote_unavailable, Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    /** Starts or ends a fast scan through the media playing on the sender. */
+    fun sendToSender(command: RemoteCommand) {
+        server?.sendRemoteCommand(command)
+    }
+
+    /**
+     * Looks up how far into the current media playback is, wherever that media lives:
+     * our own player when casting, the sender when it is mirroring or streaming audio.
+     * [onResult] runs on the main thread, with null when the position isn't known.
+     */
+    fun queryProgress(onResult: (PlaybackProgress?) -> Unit) {
+        when (_state.value) {
+            is ReceiverState.Casting -> {
+                val status = castStatus()
+                onResult(
+                    PlaybackProgress(null, status.position, status.duration).takeIf { it.durationSeconds > 0 }
+                )
+            }
+            ReceiverState.Mirroring, ReceiverState.AudioOnly -> {
+                val known = _nowPlaying.value
+                val server = server
+                if (server == null) {
+                    onResult(null)
+                    return
+                }
+                server.queryRemotePlayback { remote ->
+                    val progress = when {
+                        remote != null && remote.durationSeconds > 0 ->
+                            PlaybackProgress(remote.title, remote.positionSeconds, remote.durationSeconds)
+                        // An audio stream reports its own progress even when the
+                        // sender's remote-control service doesn't.
+                        known.durationSeconds > 0 ->
+                            PlaybackProgress(known.title, known.positionSeconds, known.durationSeconds)
+                        else -> null
+                    }
+                    mainHandler.post { onResult(progress) }
+                }
+            }
+            else -> onResult(null)
+        }
     }
 
     fun attachDlna(renderer: DlnaRenderer?) {

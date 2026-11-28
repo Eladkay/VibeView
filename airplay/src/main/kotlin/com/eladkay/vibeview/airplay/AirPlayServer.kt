@@ -1,6 +1,7 @@
 package com.eladkay.vibeview.airplay
 
 import com.eladkay.vibeview.airplay.internal.AirPlayAdvertiser
+import com.eladkay.vibeview.airplay.internal.DacpRemote
 import com.eladkay.vibeview.airplay.internal.ControlServer
 import com.eladkay.vibeview.airplay.internal.EventChannel
 import com.eladkay.vibeview.airplay.internal.SessionManager
@@ -10,6 +11,7 @@ import net.i2p.crypto.eddsa.EdDSAPublicKey
 import net.i2p.crypto.eddsa.KeyPairGenerator
 import org.slf4j.LoggerFactory
 import java.net.InetAddress
+import java.util.concurrent.Executors
 
 /**
  * AirPlay receiver: advertises the service over Bonjour and serves screen mirroring
@@ -37,6 +39,13 @@ class AirPlayServer(
 
     private val sessions = SessionManager(deviceKeyPair)
     private val advertiser = AirPlayAdvertiser(config, publicKeyHex)
+
+    private val remote = DacpRemote(
+        resolvePort = advertiser::resolveControlPort,
+        knownServices = advertiser::controlServiceNames,
+        trace = listener::onProtocolEvent,
+    )
+    private val remoteExecutor = Executors.newSingleThreadExecutor { Thread(it, "AirPlayRemote").apply { isDaemon = true } }
 
     private var controlChannel: Channel? = null
     private var castChannel: Channel? = null
@@ -76,8 +85,43 @@ class AirPlayServer(
         sessions.activeCast?.let { EventChannel.sendState(it, state) }
     }
 
+    /**
+     * Sends a playback command to the device currently streaming to this receiver, as a
+     * hardware remote would. It reaches whatever the sender considers its current media
+     * player. [onResult] is called on a background thread with false when no sender is
+     * connected, the sender exposes no remote control, or it rejected the command.
+     */
+    @JvmOverloads
+    fun sendRemoteCommand(command: RemoteCommand, onResult: (Boolean) -> Unit = {}) {
+        val target = sessions.remoteTarget
+        if (target == null || !started) {
+            onResult(false)
+            return
+        }
+        runCatching {
+            remoteExecutor.execute { onResult(remote.send(target, command)) }
+        }.onFailure { onResult(false) }
+    }
+
+    /**
+     * Asks the device currently streaming to this receiver what it is playing and how far
+     * in it is. [onResult] is called on a background thread, with null when no sender is
+     * connected or it doesn't report playback status.
+     */
+    fun queryRemotePlayback(onResult: (RemotePlayback?) -> Unit) {
+        val target = sessions.remoteTarget
+        if (target == null || !started) {
+            onResult(null)
+            return
+        }
+        runCatching {
+            remoteExecutor.execute { onResult(remote.playback(target)) }
+        }.onFailure { onResult(null) }
+    }
+
     /** Stops advertising, closes all sockets, and releases event loops. */
     fun stop() {
+        remoteExecutor.shutdownNow()
         advertiser.stop()
         sessions.clear()
         // Wait for the listening sockets to close so a restart can rebind the ports.
