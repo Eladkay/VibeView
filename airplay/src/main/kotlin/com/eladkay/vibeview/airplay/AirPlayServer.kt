@@ -80,9 +80,10 @@ class AirPlayServer(
     fun stop() {
         advertiser.stop()
         sessions.clear()
-        controlChannel?.close()
+        // Wait for the listening sockets to close so a restart can rebind the ports.
+        controlChannel?.close()?.awaitUninterruptibly(CLOSE_TIMEOUT_MS)
         controlChannel = null
-        castChannel?.close()
+        castChannel?.close()?.awaitUninterruptibly(CLOSE_TIMEOUT_MS)
         castChannel = null
         bossGroup.shutdownGracefully()
         workerGroup.shutdownGracefully()
@@ -92,5 +93,6 @@ class AirPlayServer(
 
     companion object {
         private val log = LoggerFactory.getLogger(AirPlayServer::class.java)
+        private const val CLOSE_TIMEOUT_MS = 2_000L
     }
 }

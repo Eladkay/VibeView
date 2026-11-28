@@ -60,7 +60,8 @@ class DlnaRenderer(
         subscriptions.clear()
         ssdp?.stop()
         ssdp = null
-        httpChannel?.close()
+        // Wait for the listening socket to close so a restart can rebind the port.
+        httpChannel?.close()?.awaitUninterruptibly(2_000)
         httpChannel = null
         eventLoopGroup.shutdownGracefully()
         log.info("DLNA renderer stopped")
